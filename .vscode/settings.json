@@ -1,0 +1,9 @@
+{
+  "terminal.integrated.profiles.windows": {
+    "git-bash": {
+      "path": "C:\\app\\Git\\bin\\bash.exe",
+      "args": ["--login", "-i"]
+    }
+  },
+  "terminal.integrated.defaultProfile.windows": "git-bash"
+}

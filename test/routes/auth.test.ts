@@ -1,6 +1,55 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert'
+import {
+  constants as cryptoConstants,
+  createPublicKey,
+  publicEncrypt
+} from 'node:crypto'
+import type { FastifyInstance } from 'fastify'
 import { build } from '../helper'
+
+async function loginWithEncryptedPassword (
+  app: FastifyInstance,
+  username: string,
+  password: string
+) {
+  const challengeRes = await app.inject({
+    method: 'GET',
+    url: '/auth/login/challenge'
+  })
+
+  assert.strictEqual(challengeRes.statusCode, 200)
+
+  const { challengeId, nonce, publicKey } = challengeRes.json<{
+    challengeId: string
+    nonce: string
+    publicKey: string
+  }>()
+
+  const publicKeyObject = createPublicKey({
+    key: Buffer.from(publicKey, 'base64'),
+    format: 'der',
+    type: 'spki'
+  })
+
+  const encryptedPayload = publicEncrypt(
+    {
+      key: publicKeyObject,
+      padding: cryptoConstants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: 'sha256'
+    },
+    Buffer.from(JSON.stringify({ username, password, nonce }))
+  ).toString('base64')
+
+  const payload = { username, challengeId, encryptedPayload }
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/auth/login',
+    payload
+  })
+
+  return { challengeRes, loginRes, payload }
+}
 
 function setPrismaUserMock (app: any, overrides: {
   findUnique?: (args?: unknown) => Promise<unknown>
@@ -66,13 +115,27 @@ test('POST /auth/login - returns 401 for unknown user', async (t) => {
     findUnique: async () => null
   }) // no user found
 
-  const res = await app.inject({
-    method: 'POST',
-    url: '/auth/login',
-    payload: { username: 'nobody', password: 'password123' }
+  const { loginRes } = await loginWithEncryptedPassword(app, 'nobody', 'password123')
+
+  assert.strictEqual(loginRes.statusCode, 401)
+})
+
+test('POST /auth/login - rejects replayed challenge', async (t) => {
+  const app = await build(t)
+
+  setPrismaUserMock(app, {
+    findUnique: async () => null
   })
 
-  assert.strictEqual(res.statusCode, 401)
+  const { payload } = await loginWithEncryptedPassword(app, 'nobody', 'password123')
+
+  const replayRes = await app.inject({
+    method: 'POST',
+    url: '/auth/login',
+    payload
+  })
+
+  assert.strictEqual(replayRes.statusCode, 401)
 })
 
 // 只有 username 字段

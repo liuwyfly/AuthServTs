@@ -1,6 +1,8 @@
 import { type FastifyPluginAsync } from 'fastify'
 import {
   loginBodySchema,
+  loginChallengeHandler,
+  loginChallengeResponseSchema,
   registerBodySchema,
   loginThrottlePreHandler,
   registerHandler,
@@ -9,7 +11,6 @@ import {
   type AuthBody
 } from './emailLoginViews'
 import { AuthorizationByRoleHandler, authorizationRoleBodySchema, type AuthorizationRoleBody } from './authorizationViews'
-import { wechatCodeHandler, wxCodeBodySchema, type WxCodeBody } from './wechatCodeViews'
 
 // 这是 TypeScript 的**声明合并（Declaration Merging）**机制。
 
@@ -45,7 +46,13 @@ const auth: FastifyPluginAsync = async (fastify): Promise<void> => {
     schema: { body: registerBodySchema }
   }, registerHandler)
 
-  // 通过用户名，密码登录，成功后返回 JWT token 和 uid
+  // 获取一次性登录挑战与 RSA 公钥
+  // GET /auth/login/challenge
+  fastify.get('/login/challenge', {
+    schema: { response: { 200: loginChallengeResponseSchema } }
+  }, loginChallengeHandler)
+
+  // 通过用户名，加密密码登录，成功后返回 JWT token 和 uid
   // POST /auth/login
   fastify.post<{ Body: AuthBody }>('/login', {
     schema: { body: loginBodySchema },

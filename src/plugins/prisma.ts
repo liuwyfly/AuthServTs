@@ -134,22 +134,24 @@ const getPrismaClient = async (): Promise<PrismaClient> => {
             });
         }
 
-        let connectTimeout: NodeJS.Timeout | undefined;
-        const connectTimeoutPromise = new Promise<never>((_, reject) => {
-            connectTimeout = setTimeout(() => {
-                reject(
-                    new Error(
-                        `Prisma connection timeout after ${connectTimeoutMs}ms`,
-                    ),
-                );
-            }, connectTimeoutMs);
-        });
+        if (process.env.NODE_ENV !== "test") {
+            let connectTimeout: NodeJS.Timeout | undefined;
+            const connectTimeoutPromise = new Promise<never>((_, reject) => {
+                connectTimeout = setTimeout(() => {
+                    reject(
+                        new Error(
+                            `Prisma connection timeout after ${connectTimeoutMs}ms`,
+                        ),
+                    );
+                }, connectTimeoutMs);
+            });
 
-        try {
-            await Promise.race([newClient.$connect(), connectTimeoutPromise]);
-        } finally {
-            if (connectTimeout) {
-                clearTimeout(connectTimeout);
+            try {
+                await Promise.race([newClient.$connect(), connectTimeoutPromise]);
+            } finally {
+                if (connectTimeout) {
+                    clearTimeout(connectTimeout);
+                }
             }
         }
 

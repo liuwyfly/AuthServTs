@@ -1,22 +1,60 @@
 import { type FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
+import {
+  constants as cryptoConstants,
+  privateDecrypt,
+  randomBytes,
+  randomUUID
+} from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { findUserByUsername, createUser } from '../../models/user'
+import {
+  getLoginChallengeMaxEntries,
+  getLoginChallengeTtlMs
+} from '../../plugins/loginChallenge'
 
 export interface AuthBody {
   username: string
-  password: string
+  challengeId: string
+  encryptedPayload: string
 }
 
-export interface RegisterBody extends AuthBody {
+export interface DecryptedLoginPayload {
+  username: string
+  password: string
+  nonce: string
+}
+
+export interface RegisterBody {
+  username: string
+  password: string
   validation_code: string
+}
+
+export interface LoginChallengeResponse {
+  challengeId: string
+  nonce: string
+  publicKey: string
+  expiresAt: string
+}
+
+export const loginChallengeResponseSchema = {
+  type: 'object',
+  required: ['challengeId', 'nonce', 'publicKey', 'expiresAt'],
+  properties: {
+    challengeId: { type: 'string' },
+    nonce: { type: 'string' },
+    publicKey: { type: 'string' },
+    expiresAt: { type: 'string' }
+  }
 }
 
 export const loginBodySchema = {
   type: 'object',
-  required: ['username', 'password'],
+  required: ['username', 'challengeId', 'encryptedPayload'],
   properties: {
     username: { type: 'string', minLength: 3, maxLength: 50 },
-    password: { type: 'string', minLength: 6 }
+    challengeId: { type: 'string', minLength: 1, maxLength: 100 },
+    encryptedPayload: { type: 'string', minLength: 1, maxLength: 8192 }
   }
 }
 
@@ -52,6 +90,90 @@ export async function loginThrottlePreHandler (
   }
 }
 
+function pruneLoginChallenges (fastify: FastifyInstance): void {
+  const now = Date.now()
+  const store = fastify.loginChallengeStore
+
+  for (const [challengeId, challenge] of store) {
+    if (challenge.used || challenge.expiresAt <= now) {
+      store.delete(challengeId)
+    }
+  }
+
+  const maxEntries = getLoginChallengeMaxEntries()
+  while (store.size >= maxEntries) {
+    const oldestChallengeId = store.keys().next().value
+    if (!oldestChallengeId) {
+      break
+    }
+    store.delete(oldestChallengeId)
+  }
+}
+
+export async function loginChallengeHandler (
+  this: FastifyInstance,
+  request: FastifyRequest,
+  reply: FastifyReply
+): Promise<void> {
+  const fastify = this
+  pruneLoginChallenges(fastify)
+
+  const challengeId = randomUUID()
+  const nonce = randomBytes(16).toString('base64')
+  const expiresAt = Date.now() + getLoginChallengeTtlMs()
+
+  fastify.loginChallengeStore.set(challengeId, {
+    nonce,
+    expiresAt,
+    used: false
+  })
+
+  const response: LoginChallengeResponse = {
+    challengeId,
+    nonce,
+    publicKey: fastify.loginKeyPair.publicKeyBase64,
+    expiresAt: new Date(expiresAt).toISOString()
+  }
+
+  return reply.send(response)
+}
+
+function decryptLoginPayload (
+  fastify: FastifyInstance,
+  encryptedPayload: string
+): DecryptedLoginPayload | null {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encryptedPayload)) {
+    return null
+  }
+
+  try {
+    const plaintext = privateDecrypt(
+      {
+        key: fastify.loginKeyPair.privateKeyPem,
+        padding: cryptoConstants.RSA_PKCS1_OAEP_PADDING,
+        oaepHash: 'sha256'
+      },
+      Buffer.from(encryptedPayload, 'base64')
+    )
+
+    const parsed = JSON.parse(plaintext.toString('utf8')) as Partial<DecryptedLoginPayload>
+
+    if (
+      typeof parsed.username !== 'string' ||
+      typeof parsed.password !== 'string' ||
+      typeof parsed.nonce !== 'string' ||
+      parsed.password.length < 6 ||
+      parsed.password.length > 128
+    ) {
+      return null
+    }
+
+    return parsed as DecryptedLoginPayload
+  } catch {
+    return null
+  }
+}
+
 export async function registerHandler (
   request: FastifyRequest<{ Body: RegisterBody }>,
   reply: FastifyReply
@@ -75,26 +197,42 @@ export async function registerHandler (
 }
 
 export async function loginHandler (
-    this: FastifyInstance,
-    request: FastifyRequest<{ Body: AuthBody }>,
-    reply: FastifyReply
+  this: FastifyInstance,
+  request: FastifyRequest<{ Body: AuthBody }>,
+  reply: FastifyReply
 ): Promise<void> {
-    const { username, password } = request.body
+  const fastify = this
+  const { username, challengeId, encryptedPayload } = request.body
+  const now = Date.now()
 
-    const user = await findUserByUsername(this, username)
-    if (!user) {
-        return reply.code(401).send({ message: 'Invalid username or password' })
-    }
+  const challenge = fastify.loginChallengeStore.get(challengeId)
+  if (!challenge || challenge.used || challenge.expiresAt <= now) {
+    fastify.loginChallengeStore.delete(challengeId)
+    return reply.code(401).send({ message: 'Invalid or expired login challenge' })
+  }
 
-    const valid = await bcrypt.compare(password, user.password)
-    if (!valid) {
-        return reply.code(401).send({ message: 'Invalid username or password' })
-    }
+  challenge.used = true
+  fastify.loginChallengeStore.delete(challengeId)
 
-    const token = this.jwt.sign(
-        { uid: user.uid, username: user.username },
-        { expiresIn: '7d' }
-    )
+  const decrypted = decryptLoginPayload(fastify, encryptedPayload)
+  if (!decrypted || decrypted.nonce !== challenge.nonce || decrypted.username !== username) {
+    return reply.code(401).send({ message: 'Invalid username or password' })
+  }
 
-    return reply.send({ token, uid: user.uid })
+  const user = await findUserByUsername(fastify, username)
+  if (!user) {
+    return reply.code(401).send({ message: 'Invalid username or password' })
+  }
+
+  const valid = await bcrypt.compare(decrypted.password, user.password)
+  if (!valid) {
+    return reply.code(401).send({ message: 'Invalid username or password' })
+  }
+
+  const token = fastify.jwt.sign(
+    { uid: user.uid, username: user.username },
+    { expiresIn: '7d' }
+  )
+
+  return reply.send({ token, uid: user.uid })
 }

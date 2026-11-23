@@ -4,11 +4,22 @@
         {
             "label": "copy generated to dist",
             "type": "shell",
-            "command": "robocopy src/generated dist/generated /E & if %ERRORLEVEL% LEQ 1 exit 0",
+            "command": "mkdir -p dist/generated && cp -r src/generated/. dist/generated/",
             "presentation": {
                 "reveal": "silent",
                 "panel": "shared"
             }
+        },
+        {
+            "label": "tsc: build - tsconfig.json",
+            "type": "shell",
+            "command": "node",
+            "args": ["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": "$tsc",
+            "group": "build"
         },
         {
             "label": "build",
