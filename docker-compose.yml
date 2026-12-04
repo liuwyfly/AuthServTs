@@ -227,6 +227,7 @@ services:
       # --- Aliyun OSS ---
       - OSS_REGION=oss-cn-wulanchabu
       - OSS_ACCESS_KEY_ID=LTAI5t78xt8DWVCKJYcHkKiX
+      - OSS_ARTICLE_IMG_ROLE_ARN=acs:ram::1451082920712477:role/article-images-oss
       # --- Aliyun OSS STS (客户端直传临时凭证) ---
       - ALIYUN_CLIENT_OSS_ACCESS_KEY_ID=LTAI5t95anVRuxwmSCGMDkpL
       - ALIYUN_OSS_ROLE_ARN=acs:ram::1451082920712477:role/htuser-oss
